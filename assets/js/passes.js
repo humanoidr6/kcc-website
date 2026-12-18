@@ -12,7 +12,7 @@
   ];
   var WATCH = [25544, 57166, 59051, 27607, 61781, 39086, 54361, 65053, 43719];
   var STORE = "kcc.overhead.v1";
-  var MINUTE = 60000, HOUR = 60 * MINUTE, DAY = 24 * HOUR, TOO_OLD = 14 * DAY;
+  var MINUTE = 60000, HOUR = 60 * MINUTE, DAY = 24 * HOUR, TOO_OLD = 14 * DAY, MAX_DRAG = 0.01;
   var SECOND_TRY = 4000, GIVE_UP = 12000;
   var PASS_HOURS = 24, PASS_MIN_EL = 10, PASS_ROWS = 8, LIST_ROWS = 10, SEARCH_MIN = 45;
   var NS = "http://www.w3.org/2000/svg";
@@ -134,11 +134,15 @@
     });
   }
 
+  function falling(line, age){
+    var days = age / DAY;
+    return Math.abs(parseFloat(line.slice(33, 43))) * days * days > MAX_DRAG;
+  }
   function unpack(d){
     var now = Date.now(), out = [];
     d.sats.forEach(function(x){
-      var el = O.parseTLE(x.l1, x.l2);
-      if (Math.abs(now - el.epochMs) > TOO_OLD) return;
+      var el = O.parseTLE(x.l1, x.l2), age = now - el.epochMs;
+      if (Math.abs(age) > TOO_OLD || falling(x.l1, age)) return;
       var orb = O.init(el);
       if (!orb) return;
       out.push({id: x.id, name: x.name, also: x.also, land: country(x.land), orb: orb, up: false, set: 0,

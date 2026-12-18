@@ -99,6 +99,9 @@ and what they transmit.
   older than 14 days, so an old orbit can never look live again.
 - **What gets listed:** a satellite needs a good SatNOGS report from the last seven days on a transmitter
   marked active. NOAA 15, 18 and 19 are retired, so they stay out.
+- **Falling satellites:** SatNOGS still lists 24153A as in orbit, but it came down on 16 December. The page
+  now drops a satellite once drag has moved it more than 0.01 of an orbit since its orbit was measured
+  (`MAX_DRAG`). I set that limit by comparing 247 older orbits with the current ones.
 - **Limit to respect:** SatNOGS allows 60 report pages an hour without a login. The script reads 45 at
   most, and a normal run needs about 18.
 - **Checks:** `orbit.js` matches python-sgp4 on 1,490 satellites to 2 mm. Every number on the page matches
