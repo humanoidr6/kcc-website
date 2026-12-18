@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
 <meta name="description" content="North India's first university space-research centre at Chandigarh University, Gharuan &mdash; a student-run satellite ground station on the global SatNOGS network, space-science labs, internships and open sky nights.">
-<link rel="stylesheet" href="assets/css/style.css?v=15">
+<link rel="stylesheet" href="assets/css/style.css?v=16">
 
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='0.9em' font-size='90'>🛰️</text></svg>">
 <meta property="og:title" content="KCC &mdash; Kalpana Chawla Centre for Research in Space Science & Technology">
@@ -149,31 +149,64 @@
   <div class="wrap">
     <div class="section-head rv">
       <p class="eyebrow">Ground station &middot; live</p>
-      <h2>Next overhead passes</h2>
-      <p class="lead measure">Where the station&rsquo;s targets rise next &mdash; real orbital
-      mechanics for the Gharuan sky, computed in your browser from live element sets.</p>
+      <h2>Satellites over Chandigarh University now</h2>
+      <p class="lead measure">Every satellite here is crossing the campus sky this second. The list shows
+      what each one transmits and the frequency to tune to. Every signal was picked up by a SatNOGS
+      station somewhere in the world within the last seven days.</p>
     </div>
-    <div class="passes console rv" style="--d:.1s">
-      <div class="console-bar"><i></i><i></i><i></i><span>PASS PREDICT &mdash; GHARUAN &middot; 48 H</span></div>
+    <div class="passes console sky-console rv" style="--d:.1s">
+      <div class="console-bar"><i></i><i></i><i></i><span>LIVE SKY &mdash; CHANDIGARH UNIVERSITY</span></div>
       <div class="passes-body">
         <p class="passes-status" id="passes-status" role="status">ACQUIRING ORBITAL ELEMENTS<span class="cursor" aria-hidden="true"></span></p>
-        <p class="passes-next" id="passes-next" aria-hidden="true" hidden><span class="pk">NEXT PASS</span><b id="pn-sat"></b><span class="pn-t num" id="pn-t"></span></p>
-        <div class="passes-scroll" id="passes-tblwrap" hidden>
+        <div class="sky" id="sky" hidden>
+          <div class="sky-facts">
+            <p><span class="pk">CAMPUS TIME</span><b id="sky-clock"></b></p>
+            <p><span class="pk">ABOVE THE HORIZON</span><b id="sky-count"></b></p>
+            <p><span class="pk">NEXT TO RISE</span><b id="sky-next"></b><span class="pn-t" id="sky-next-t"></span></p>
+          </div>
+          <div class="sky-grid">
+            <div class="sky-view">
+              <svg id="sky-map" class="sky-map" role="img" aria-label="Map of the sky above Chandigarh University with the satellites passing over it. The table lists the same satellites."></svg>
+              <p class="sky-key">The centre is straight up and the rim is the horizon. Tails show the last minute of travel.</p>
+              <div class="sky-pick" id="sky-pick" hidden></div>
+            </div>
+            <div class="sky-list" id="sky-list">
+              <table class="passes-tbl sky-tbl">
+                <caption class="sr">Satellites above Chandigarh University now, highest first</caption>
+                <thead><tr>
+                  <th scope="col">Satellite</th>
+                  <th scope="col" class="r">Tune to, MHz</th>
+                  <th scope="col" class="r">Elevation</th>
+                  <th scope="col" class="r">Sets in</th>
+                  <th scope="col" class="r sky-heard">Last heard</th>
+                </tr></thead>
+                <tbody id="sky-rows"></tbody>
+              </table>
+              <p class="sky-empty" id="sky-empty" hidden>No listed satellite is above the horizon at this moment.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="passes console rv" id="next-passes" hidden>
+      <div class="console-bar"><i></i><i></i><i></i><span>NEXT PASSES &mdash; CHANDIGARH UNIVERSITY</span></div>
+      <div class="passes-body">
+        <div class="passes-scroll">
           <table class="passes-tbl">
-            <caption class="sr">Upcoming satellite passes over the Gharuan ground station &mdash; next 48 hours, Indian Standard Time</caption>
+            <caption class="sr">Next passes of the space station and of weather, amateur radio and Indian satellites over Chandigarh University, Indian Standard Time</caption>
             <thead><tr>
               <th scope="col">Satellite</th>
-              <th scope="col">AOS &middot; IST</th>
-              <th scope="col">Max elev</th>
-              <th scope="col">Path</th>
-              <th scope="col">Duration</th>
+              <th scope="col">Rises &middot; IST</th>
+              <th scope="col">Highest</th>
+              <th scope="col" class="wide">Path</th>
+              <th scope="col" class="wide">Lasts</th>
             </tr></thead>
             <tbody id="passes-rows"></tbody>
           </table>
         </div>
-        <p class="passes-foot" id="passes-foot" hidden></p>
       </div>
     </div>
+    <p class="passes-foot" id="passes-foot"></p>
   </div>
 </section>
 
@@ -563,7 +596,8 @@
 <script src="assets/js/main.js?v=2"></script>
 <script src="assets/js/forms.js?v=1"></script>
 <script src="assets/js/starfield.js"></script>
-<script src="assets/js/passes.js?v=1"></script>
+<script src="assets/js/orbit.js?v=1"></script>
+<script src="assets/js/passes.js?v=2"></script>
 </body>
 </html>
 

@@ -78,3 +78,29 @@ Testing note: Chrome clamps `--window-size` to a **500px minimum width**, so the
 DESIGN.md mobile recipe does not actually produce a 390/320px viewport. To test narrow
 layouts, constrain the container in injected CSS and compare `scrollWidth`/`clientWidth`
 instead.
+
+---
+
+## Session Log — 18 Dec 2026
+
+I rebuilt the `#passes` section. It now shows the satellites above Chandigarh University each second
+and what they transmit.
+
+- **What was wrong:** CelesTrak needed 23 to 34 seconds to answer, and the page gave up after 10. So the
+  public page ran on its bundled orbits from 16 July. They were 155 days old and put the ISS about
+  12,500 km out of place.
+- **Data:** SatNOGS has the orbits and the signal reports, but a browser cannot read its API from another
+  site. A scheduled workflow (`.github/workflows/overhead-feed.yml`) now collects both every three
+  hours with `tasks/overhead_feed.py`. It saves one file, `overhead.json`, on the `live-data` branch.
+  That branch always has a single commit, so the repo does not grow.
+- **Page:** the orbit maths moved to `assets/js/orbit.js`. `assets/js/passes.js` draws the sky map, the
+  live list, the details box and the next-passes table. It reads the file from
+  `raw.githubusercontent.com`, then from the GitHub API, then from its saved copy. It refuses data
+  older than 14 days, so an old orbit can never look live again.
+- **What gets listed:** a satellite needs a good SatNOGS report from the last seven days on a transmitter
+  marked active. NOAA 15, 18 and 19 are retired, so they stay out.
+- **Limit to respect:** SatNOGS allows 60 report pages an hour without a login. The script reads 45 at
+  most, and a normal run needs about 18.
+- **Checks:** `orbit.js` matches python-sgp4 on 1,490 satellites to 2 mm. Every number on the page matches
+  Skyfield at three times of day. I also ran six hours of sky in 10-second steps. I tested a hanging
+  host, both hosts down, broken data, old data and the hourly reload, and widths from 320 to 1440 px.

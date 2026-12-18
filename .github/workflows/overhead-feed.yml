@@ -1,0 +1,43 @@
+name: Overhead feed
+
+on:
+  schedule:
+    - cron: "23 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: overhead-feed
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Get the last feed
+        run: |
+          mkdir out
+          found=$(git ls-remote origin refs/heads/live-data)
+          if [ -n "$found" ]; then
+            git fetch --depth 1 origin live-data
+            git show FETCH_HEAD:overhead.json > out/last.json
+          fi
+
+      - name: Build the new feed
+        run: python3 tasks/overhead_feed.py out/last.json out/overhead.json
+
+      - name: Publish it
+        env:
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          blob=$(git hash-object -w out/overhead.json)
+          tree=$(printf '100644 blob %s\toverhead.json\n' "$blob" | git mktree)
+          commit=$(git commit-tree "$tree" -m "Overhead feed, $(date -u '+%d %b %Y %H:%M') UTC")
+          git push --force origin "$commit:refs/heads/live-data"

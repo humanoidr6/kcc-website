@@ -1,453 +1,492 @@
-/* KCC — "Upcoming passes" console.
-   SGP4 port of Vallado's sgp4unit, near-Earth branch only (WGS-72): valid for
-   orbital periods < 225 min, so every satellite added to SATS must be LEO.
-   Elements: CelesTrak GP API → localStorage (12 h) → bundled fallback set. */
 (function(){
   "use strict";
+  var O = window.KCCOrbit;
+  function $(id){ return document.getElementById(id); }
+  var section = $("passes"), status = $("passes-status"), sky = $("sky");
+  if (!O || !section || !status || !sky) return;
+
+  var SITE = O.station(30.77, 76.57, 0.31);
+  var FEEDS = [
+    "https://raw.githubusercontent.com/humanoidr6/kcc-website/live-data/overhead.json",
+    "https://api.github.com/repos/humanoidr6/kcc-website/contents/overhead.json?ref=live-data"
+  ];
+  var WATCH = [25544, 57166, 59051, 27607, 61781, 39086, 54361, 65053, 43719];
+  var STORE = "kcc.overhead.v1";
+  var MINUTE = 60000, HOUR = 60 * MINUTE, DAY = 24 * HOUR, TOO_OLD = 14 * DAY;
+  var SECOND_TRY = 4000, GIVE_UP = 12000;
+  var PASS_HOURS = 24, PASS_MIN_EL = 10, PASS_ROWS = 8, LIST_ROWS = 10, SEARCH_MIN = 45;
+  var NS = "http://www.w3.org/2000/svg";
   var reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  /* ---- configuration ---- */
-  var STN = {lat: 30.77, lon: 76.57, alt: 0.31};   // Gharuan campus, km
-  var SATS = [
-    {cat: 25544, name: "ISS (ZARYA)",  role: "CREWED STATION"},
-    {cat: 33591, name: "NOAA 19",      role: "WEATHER · APT"},
-    {cat: 59051, name: "METEOR-M2 4",  role: "WEATHER · LRPT"},
-    {cat: 27607, name: "SO-50",        role: "AMATEUR FM"}
-  ];
-  var HOURS = 48, MIN_EL = 10, MAX_ROWS = 7;
-  var TLE_URL = "https://celestrak.org/NORAD/elements/gp.php?FORMAT=tle&CATNR=";
-  var CACHE_KEY = "kcc.tle.v1", CACHE_MS = 12 * 3600000;
-  // Last-resort elements so the panel degrades to "approximate" instead of dead
-  // (offline, file://, or a blocked feed). Refresh occasionally when editing.
-  var BAKED = {
-    25544: ["1 25544U 98067A   26197.21800738  .00003540  00000+0  72346-4 0  9991",
-            "2 25544  51.6313 156.4232 0006748 301.4056  58.6272 15.49021242576253"],
-    33591: ["1 33591U 09005A   26197.28509586  .00000016  00000+0  32370-4 0  9998",
-            "2 33591  98.9510 268.1792 0012877 310.9145  49.0911 14.13478435898591"],
-    59051: ["1 59051U 24039A   26197.30499969 -.00000026  00000+0  81541-5 0  9994",
-            "2 59051  98.7026 156.2396 0008259  86.0312 274.1810 14.22432184123404"],
-    27607: ["1 27607U 02058C   26197.28549759  .00000351  00000+0  59480-4 0  9999",
-            "2 27607  64.5519  38.9516 0074489 257.0714 102.2066 14.83099465268770"]
-  };
+  var feed = null, sats = [], next = null, soon = [];
+  var picked = 0, peeked = 0, shown = 0, showAll = false, sorted = 0, over = false, visible = true;
+  var rows = $("sky-rows"), pick = $("sky-pick"), map = $("sky-map"), list = $("sky-list");
+  var more = document.createElement("button");
+  more.type = "button";
+  more.className = "sky-more";
+  more.hidden = true;
+  list.appendChild(more);
 
-  /* ---- SGP4 (WGS-72) ---- */
-  var TWOPI = Math.PI * 2, DEG = Math.PI / 180;
-  var XKE = 0.07436691613317342, RE = 6378.135,
-      J2 = 0.001082616, J3 = -0.00000253881, J4 = -0.00000165597, J3OJ2 = J3 / J2;
+  var dayFmt = new Intl.DateTimeFormat("en-GB", {timeZone: "Asia/Kolkata", weekday: "short"});
+  var dateFmt = new Intl.DateTimeFormat("en-GB", {timeZone: "Asia/Kolkata", day: "numeric", month: "short",
+                  hour: "2-digit", minute: "2-digit", hour12: false});
+  var clockFmt = new Intl.DateTimeFormat("en-GB", {timeZone: "Asia/Kolkata",
+                   hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false});
+  var lands = null;
+  try { lands = new Intl.DisplayNames(["en"], {type: "region"}); } catch (e) {}
 
-  function parseTLE(l1, l2){
-    var yy = +l1.substring(18, 20), doy = +l1.substring(20, 32);
-    var year = yy < 57 ? 2000 + yy : 1900 + yy;
-    var bexp = +(l1.substring(59, 61)), bman = +(l1.substring(53, 54) + "." + l1.substring(54, 59));
-    return {
-      epochMs: Date.UTC(year, 0, 1) + (doy - 1) * 86400000,
-      bstar: bman * Math.pow(10, bexp),
-      inclo: +l2.substring(8, 16) * DEG,
-      nodeo: +l2.substring(17, 25) * DEG,
-      ecco: +("." + l2.substring(26, 33).trim()),
-      argpo: +l2.substring(34, 42) * DEG,
-      mo: +l2.substring(43, 51) * DEG,
-      no: +l2.substring(52, 63) * TWOPI / 1440
-    };
+  var SHORT = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+  var LONG = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
+  function eighth(az){ return Math.round(az / 45) % 8; }
+  function two(n){ return n < 10 ? "0" + n : "" + n; }
+  function span(ms){
+    var s = Math.max(0, Math.round(ms / 1000)), h = Math.floor(s / 3600);
+    return (h ? two(h) + ":" : "") + two(Math.floor(s / 60) % 60) + ":" + two(s % 60);
+  }
+  function ago(ms){
+    if (ms < 90 * MINUTE) return Math.max(1, Math.round(ms / MINUTE)) + " min ago";
+    if (ms < 36 * HOUR) return Math.round(ms / HOUR) + " h ago";
+    return Math.round(ms / DAY) + " days ago";
+  }
+  function mhz(hz){ return (hz / 1e6).toFixed(4); }
+  function country(codes){
+    return (codes || "").split(",").filter(Boolean).map(function(c){
+      try { return lands ? lands.of(c) : c; } catch (e) { return c; }
+    }).join(", ");
+  }
+  function say(node, text){ if (node.textContent !== text) node.textContent = text; }
+  function make(tag, cls, text){
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function draw(tag, attrs, into){
+    var n = document.createElementNS(NS, tag);
+    for (var k in attrs) n.setAttribute(k, attrs[k]);
+    if (into) into.appendChild(n);
+    return n;
+  }
+  function link(href, text){
+    var a = make("a", "", text);
+    a.href = href;
+    a.target = "_blank";
+    a.rel = "noopener";
+    return a;
+  }
+  function recording(g){ return link("https://network.satnogs.org/observations/" + (+g.obs) + "/", ""); }
+  function freshen(a, lead, g, name, now){
+    var text = lead + ago(now - g.heard);
+    if (a.textContent === text) return;
+    a.textContent = text;
+    a.setAttribute("aria-label", text + ", open the SatNOGS recording of " + name);
   }
 
-  function sgp4init(el){
-    var s = {epochMs: el.epochMs, bstar: el.bstar, ecco: el.ecco, inclo: el.inclo,
-             nodeo: el.nodeo, argpo: el.argpo, mo: el.mo, err: 0};
-    var eccsq = el.ecco * el.ecco, omeosq = 1 - eccsq, rteosq = Math.sqrt(omeosq);
-    var cosio = Math.cos(el.inclo), cosio2 = cosio * cosio, sinio = Math.sin(el.inclo);
-    var ak = Math.pow(XKE / el.no, 2 / 3);
-    var d1 = 0.75 * J2 * (3 * cosio2 - 1) / (rteosq * omeosq);
-    var del_ = d1 / (ak * ak);
-    var adel = ak * (1 - del_ * del_ - del_ * (1 / 3 + 134 * del_ * del_ / 81));
-    del_ = d1 / (adel * adel);
-    s.no = el.no / (1 + del_);
-    var ao = Math.pow(XKE / s.no, 2 / 3);
-    var po = ao * omeosq, con42 = 1 - 5 * cosio2, con41 = -con42 - 2 * cosio2;
-    var posq = po * po, rp = ao * (1 - el.ecco);
-
-    s.isimp = rp < 220 / RE + 1 ? 1 : 0;
-    var sfour = 78 / RE + 1, qzms24 = Math.pow(42 / RE, 4);
-    var perige = (rp - 1) * RE;
-    if (perige < 156){
-      sfour = perige < 98 ? 20 : perige - 78;
-      qzms24 = Math.pow((120 - sfour) / RE, 4);
-      sfour = sfour / RE + 1;
-    }
-    var pinvsq = 1 / posq, tsi = 1 / (ao - sfour);
-    s.eta = ao * el.ecco * tsi;
-    var etasq = s.eta * s.eta, eeta = el.ecco * s.eta, psisq = Math.abs(1 - etasq);
-    var coef = qzms24 * Math.pow(tsi, 4), coef1 = coef / Math.pow(psisq, 3.5);
-    var cc2 = coef1 * s.no * (ao * (1 + 1.5 * etasq + eeta * (4 + etasq)) +
-              0.375 * J2 * tsi / psisq * con41 * (8 + 3 * etasq * (8 + etasq)));
-    s.cc1 = el.bstar * cc2;
-    var cc3 = el.ecco > 1e-4 ? -2 * coef * tsi * J3OJ2 * s.no * sinio / el.ecco : 0;
-    s.x1mth2 = 1 - cosio2;
-    s.cc4 = 2 * s.no * coef1 * ao * omeosq * (s.eta * (2 + 0.5 * etasq) +
-            el.ecco * (0.5 + 2 * etasq) - J2 * tsi / (ao * psisq) *
-            (-3 * con41 * (1 - 2 * eeta + etasq * (1.5 - 0.5 * eeta)) +
-             0.75 * s.x1mth2 * (2 * etasq - eeta * (1 + etasq)) * Math.cos(2 * el.argpo)));
-    s.cc5 = 2 * coef1 * ao * omeosq * (1 + 2.75 * (etasq + eeta) + eeta * etasq);
-    var cosio4 = cosio2 * cosio2;
-    var temp1 = 1.5 * J2 * pinvsq * s.no, temp2 = 0.5 * temp1 * J2 * pinvsq,
-        temp3 = -0.46875 * J4 * pinvsq * pinvsq * s.no;
-    s.mdot = s.no + 0.5 * temp1 * rteosq * con41 +
-             0.0625 * temp2 * rteosq * (13 - 78 * cosio2 + 137 * cosio4);
-    s.argpdot = -0.5 * temp1 * con42 + 0.0625 * temp2 * (7 - 114 * cosio2 + 395 * cosio4) +
-                temp3 * (3 - 36 * cosio2 + 49 * cosio4);
-    var xhdot1 = -temp1 * cosio;
-    s.nodedot = xhdot1 + (0.5 * temp2 * (4 - 19 * cosio2) + 2 * temp3 * (3 - 7 * cosio2)) * cosio;
-    s.omgcof = el.bstar * cc3 * Math.cos(el.argpo);
-    s.xmcof = el.ecco > 1e-4 ? -2 / 3 * coef * el.bstar / eeta : 0;
-    s.nodecf = 3.5 * omeosq * xhdot1 * s.cc1;
-    s.t2cof = 1.5 * s.cc1;
-    s.xlcof = Math.abs(cosio + 1) > 1.5e-12
-      ? -0.25 * J3OJ2 * sinio * (3 + 5 * cosio) / (1 + cosio)
-      : -0.25 * J3OJ2 * sinio * (3 + 5 * cosio) / 1.5e-12;
-    s.aycof = -0.5 * J3OJ2 * sinio;
-    s.delmo = Math.pow(1 + s.eta * Math.cos(el.mo), 3);
-    s.sinmao = Math.sin(el.mo);
-    s.x7thm1 = 7 * cosio2 - 1;
-    if (!s.isimp){
-      var cc1sq = s.cc1 * s.cc1;
-      s.d2 = 4 * ao * tsi * cc1sq;
-      var temp = s.d2 * tsi * s.cc1 / 3;
-      s.d3 = (17 * ao + sfour) * temp;
-      s.d4 = 0.5 * temp * ao * tsi * (221 * ao + 31 * sfour) * s.cc1;
-      s.t3cof = s.d2 + 2 * cc1sq;
-      s.t4cof = 0.25 * (3 * s.d3 + s.cc1 * (12 * s.d2 + 10 * cc1sq));
-      s.t5cof = 0.2 * (3 * s.d4 + 12 * s.cc1 * s.d3 + 6 * s.d2 * s.d2 +
-                15 * cc1sq * (2 * s.d2 + cc1sq));
-    }
-    return s;
+  function usable(d){
+    return d && d.v === 1 && Array.isArray(d.sats) && d.sats.length > 0 &&
+           Date.now() - d.made * 1000 < TOO_OLD;
   }
-
-  /* minutes since epoch → TEME position [km] (null on decay/error) */
-  function sgp4(s, t){
-    var mdf = s.mo + s.mdot * t,
-        argpdf = s.argpo + s.argpdot * t,
-        nodedf = s.nodeo + s.nodedot * t;
-    var argpm = argpdf, mm = mdf, t2 = t * t;
-    var nodem = nodedf + s.nodecf * t2;
-    var tempa = 1 - s.cc1 * t, tempe = s.bstar * s.cc4 * t, templ = s.t2cof * t2;
-    if (!s.isimp){
-      var delomg = s.omgcof * t, dmt = 1 + s.eta * Math.cos(mdf);
-      var delm = s.xmcof * (dmt * dmt * dmt - s.delmo);
-      var tf = delomg + delm;
-      mm = mdf + tf; argpm = argpdf - tf;
-      var t3 = t2 * t, t4 = t3 * t;
-      tempa -= s.d2 * t2 + s.d3 * t3 + s.d4 * t4;
-      tempe += s.bstar * s.cc5 * (Math.sin(mm) - s.sinmao);
-      templ += s.t3cof * t3 + t4 * (s.t4cof + t * s.t5cof);
-    }
-    var am = Math.pow(XKE / s.no, 2 / 3) * tempa * tempa;
-    var nm = XKE / Math.pow(am, 1.5);
-    var em = s.ecco - tempe;
-    if (em >= 1 || em < -0.001 || am < 0.95 || nm <= 0){ s.err = 1; return null; }
-    if (em < 1e-6) em = 1e-6;
-    mm += s.no * templ;
-    var xlm = mm + argpm + nodem;
-    nodem = (nodem % TWOPI + TWOPI) % TWOPI;
-    argpm = (argpm % TWOPI + TWOPI) % TWOPI;
-    xlm = (xlm % TWOPI + TWOPI) % TWOPI;
-    mm = ((xlm - argpm - nodem) % TWOPI + TWOPI) % TWOPI;
-
-    var sinip = Math.sin(s.inclo), cosip = Math.cos(s.inclo);
-    var axnl = em * Math.cos(argpm);
-    var tp = 1 / (am * (1 - em * em));
-    var aynl = em * Math.sin(argpm) + tp * s.aycof;
-    var xl = mm + argpm + nodem + tp * s.xlcof * axnl;
-
-    var u = ((xl - nodem) % TWOPI + TWOPI) % TWOPI;
-    var eo1 = u, tem5 = 9999.9, ktr = 1, sineo1 = 0, coseo1 = 1;
-    while (Math.abs(tem5) >= 1e-12 && ktr <= 10){
-      sineo1 = Math.sin(eo1); coseo1 = Math.cos(eo1);
-      tem5 = 1 - coseo1 * axnl - sineo1 * aynl;
-      tem5 = (u - aynl * coseo1 + axnl * sineo1 - eo1) / tem5;
-      if (Math.abs(tem5) >= 0.95) tem5 = tem5 > 0 ? 0.95 : -0.95;
-      eo1 += tem5; ktr++;
-    }
-    var ecose = axnl * coseo1 + aynl * sineo1,
-        esine = axnl * sineo1 - aynl * coseo1,
-        el2 = axnl * axnl + aynl * aynl;
-    var pl = am * (1 - el2);
-    if (pl < 0){ s.err = 4; return null; }
-    var rl = am * (1 - ecose);
-    var betal = Math.sqrt(1 - el2);
-    var tq = esine / (1 + betal);
-    var sinu = am / rl * (sineo1 - aynl - axnl * tq);
-    var cosu = am / rl * (coseo1 - axnl + aynl * tq);
-    var su = Math.atan2(sinu, cosu);
-    var sin2u = 2 * cosu * sinu, cos2u = 1 - 2 * sinu * sinu;
-    var tp1 = 1 / pl, tj1 = 0.5 * J2 * tp1, tj2 = tj1 * tp1;
-    var mrt = rl * (1 - 1.5 * tj2 * betal * (3 * cosip * cosip - 1)) +
-              0.5 * tj1 * s.x1mth2 * cos2u;
-    if (mrt < 1){ s.err = 6; return null; }
-    su -= 0.25 * tj2 * s.x7thm1 * sin2u;
-    var xnode = nodem + 1.5 * tj2 * cosip * sin2u;
-    var xinc = s.inclo + 1.5 * tj2 * cosip * sinip * cos2u;
-    var sinsu = Math.sin(su), cossu = Math.cos(su),
-        snod = Math.sin(xnode), cnod = Math.cos(xnode),
-        sini = Math.sin(xinc), cosi = Math.cos(xinc);
-    var ux = -snod * cosi * sinsu + cnod * cossu,
-        uy = cnod * cosi * sinsu + snod * cossu,
-        uz = sini * sinsu;
-    return [mrt * ux * RE, mrt * uy * RE, mrt * uz * RE];
+  function pull(url){
+    var stop = "AbortController" in window ? new AbortController() : null;
+    var timer = setTimeout(function(){ if (stop) stop.abort(); }, GIVE_UP);
+    var ask = {headers: {Accept: "application/vnd.github.raw+json"}};
+    if (stop) ask.signal = stop.signal;
+    function done(){ clearTimeout(timer); }
+    return fetch(url, ask).then(function(r){
+      if (!r.ok) throw new Error("http " + r.status);
+      return r.json();
+    }).then(function(d){
+      done();
+      if (!usable(d)) throw new Error("old feed");
+      return d;
+    }, function(e){ done(); throw e; });
   }
-
-  /* ---- observer geometry ---- */
-  function gstime(jd){
-    var tut1 = (jd - 2451545) / 36525;
-    var g = -6.2e-6 * tut1 * tut1 * tut1 + 0.093104 * tut1 * tut1 +
-            (876600 * 3600 + 8640184.812866) * tut1 + 67310.54841;
-    g = g * DEG / 240 % TWOPI;
-    return g < 0 ? g + TWOPI : g;
+  function saved(){
+    try {
+      var d = JSON.parse(localStorage.getItem(STORE));
+      return usable(d) ? d : null;
+    } catch (e) { return null; }
   }
-  function siteECEF(latDeg, lonDeg, altKm){
-    var lat = latDeg * DEG, lon = lonDeg * DEG;
-    var a = 6378.137, e2 = 0.00669437999014;   // WGS-84
-    var sl = Math.sin(lat), cl = Math.cos(lat);
-    var N = a / Math.sqrt(1 - e2 * sl * sl);
-    return {x: (N + altKm) * cl * Math.cos(lon),
-            y: (N + altKm) * cl * Math.sin(lon),
-            z: (N * (1 - e2) + altKm) * sl,
-            sl: sl, cl: cl, slon: Math.sin(lon), clon: Math.cos(lon)};
-  }
-  function lookAngles(site, rTeme, ms){
-    var g = gstime(ms / 86400000 + 2440587.5);
-    var cg = Math.cos(g), sg = Math.sin(g);
-    var x = cg * rTeme[0] + sg * rTeme[1],
-        y = -sg * rTeme[0] + cg * rTeme[1],
-        z = rTeme[2];
-    var dx = x - site.x, dy = y - site.y, dz = z - site.z;
-    var rS = site.sl * site.clon * dx + site.sl * site.slon * dy - site.cl * dz,
-        rE = -site.slon * dx + site.clon * dy,
-        rZ = site.cl * site.clon * dx + site.cl * site.slon * dy + site.sl * dz;
-    var rng = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    var az = Math.atan2(rE, -rS) / DEG;
-    if (az < 0) az += 360;
-    return {az: az, el: Math.asin(rZ / rng) / DEG};
-  }
-  function elAt(s, site, ms){
-    var r = sgp4(s, (ms - s.epochMs) / 60000);
-    return r ? lookAngles(site, r, ms) : null;
-  }
-
-  /* ---- pass search: coarse 30 s scan + bisection on the horizon crossings ---- */
-  function findPasses(s, site, t0, hours){
-    var passes = [], step = 30000, end = t0 + hours * 3600000;
-    var first = elAt(s, site, t0);
-    if (!first) return passes;
-    var up = first.el > 0, aos = up ? t0 : 0;
-    for (var t = t0 + step; t <= end + step; t += step){
-      var cur = elAt(s, site, t);
-      if (!cur) break;
-      if (!up && cur.el > 0){
-        aos = refine(s, site, t - step, t, true); up = true;
-      } else if (up && cur.el <= 0){
-        passes.push(mkPass(s, site, aos, refine(s, site, t - step, t, false)));
-        up = false;
+  function pullAny(){
+    return new Promise(function(good, bad){
+      var asked = 0, failed = 0, later = setTimeout(ask, SECOND_TRY);
+      function ask(){
+        if (asked === FEEDS.length) return;
+        pull(FEEDS[asked++]).then(function(d){
+          clearTimeout(later);
+          good(d);
+        }, function(e){
+          if (++failed === FEEDS.length) bad(e);
+          else ask();
+        });
       }
-    }
-    return passes;
+      ask();
+    });
   }
-  function refine(s, site, lo, hi, rising){
-    for (var i = 0; i < 18; i++){
-      var mid = (lo + hi) / 2, e = elAt(s, site, mid);
-      if (!e) return mid;
-      if ((e.el > 0) === rising) hi = mid; else lo = mid;
-    }
-    return (lo + hi) / 2;
-  }
-  function mkPass(s, site, aos, los){
-    var maxEl = -90, maxT = aos, n = 60;
-    for (var i = 0; i <= n; i++){
-      var t = aos + (los - aos) * i / n, e = elAt(s, site, t);
-      if (e && e.el > maxEl){ maxEl = e.el; maxT = t; }
-    }
-    var w = (los - aos) / n;
-    for (var lo = maxT - w, hi = maxT + w, k = 0; k < 24; k++){
-      var m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618;
-      var e1 = elAt(s, site, m1), e2 = elAt(s, site, m2);
-      if (!e1 || !e2) break;
-      if (e1.el > e2.el){ hi = m2; if (e1.el > maxEl){ maxEl = e1.el; maxT = m1; } }
-      else { lo = m1; if (e2.el > maxEl){ maxEl = e2.el; maxT = m2; } }
-    }
-    return {aos: aos, los: los, maxEl: maxEl,
-            azA: elAt(s, site, aos).az, azL: elAt(s, site, los).az};
-  }
-
-  /* ---- elements: fresh cache → network → stale cache → bundled ---- */
-  function loadCache(){
-    try{
-      var c = JSON.parse(localStorage.getItem(CACHE_KEY));
-      if (c && c.t && c.d) return c;
-    }catch(e){}
-    return null;
-  }
-  function fetchTLEs(){
-    var abort = "AbortController" in window ? new AbortController() : null;
-    if (abort) setTimeout(function(){ abort.abort(); }, 10000);
-    return Promise.all(SATS.map(function(meta){
-      return fetch(TLE_URL + meta.cat, abort ? {signal: abort.signal} : {}).then(function(r){
-        if (!r.ok) throw 0;
-        return r.text();
-      }).then(function(txt){
-        var L = txt.trim().split(/\r?\n/), l1, l2;
-        for (var i = 0; i < L.length; i++){
-          if (L[i].lastIndexOf("1 ", 0) === 0) l1 = L[i];
-          else if (L[i].lastIndexOf("2 ", 0) === 0) l2 = L[i];
-        }
-        return l1 && l2 ? [meta.cat, [l1, l2]] : null;
-      }).catch(function(){ return null; });
-    })).then(function(pairs){
-      var d = {}, n = 0;
-      pairs.forEach(function(p){ if (p){ d[p[0]] = p[1]; n++; } });
-      if (!n) throw 0;
+  function load(){
+    return pullAny().then(function(d){
+      try { localStorage.setItem(STORE, JSON.stringify(d)); } catch (e) {}
+      return d;
+    }, function(e){
+      var d = saved();
+      if (!d) throw e;
       return d;
     });
   }
-  function getElements(){
-    var c = loadCache();
-    if (c && Date.now() - c.t < CACHE_MS) return Promise.resolve(c);
-    return fetchTLEs().then(function(d){
-      var fresh = {t: Date.now(), d: d, src: "live"};
-      try{ localStorage.setItem(CACHE_KEY, JSON.stringify(fresh)); }catch(e){}
-      return fresh;
-    }).catch(function(){
-      if (c){ c.src = "cache"; return c; }
-      // element age ≈ newest TLE epoch in the bundled set
-      var newest = 0;
-      for (var k in BAKED) newest = Math.max(newest, parseTLE(BAKED[k][0], BAKED[k][1]).epochMs);
-      return {t: newest, d: BAKED, src: "baked"};
+
+  function unpack(d){
+    var now = Date.now(), out = [];
+    d.sats.forEach(function(x){
+      var el = O.parseTLE(x.l1, x.l2);
+      if (Math.abs(now - el.epochMs) > TOO_OLD) return;
+      var orb = O.init(el);
+      if (!orb) return;
+      out.push({id: x.id, name: x.name, also: x.also, land: country(x.land), orb: orb, up: false, set: 0,
+        sigs: x.sigs.map(function(g){
+          return {hz: g[0], kind: g[1], mode: g[2], heard: g[3] * 1000, obs: g[4]};
+        })});
+    });
+    if (!out.length) throw new Error("no orbits");
+    return out;
+  }
+  function byId(id){
+    for (var i = 0; i < sats.length; i++) if (sats[i].id === id) return sats[i];
+    return null;
+  }
+  function drop(s){
+    if (s.row){ s.row.remove(); s.row = null; }
+    if (s.dot){ s.dot.remove(); s.dot = null; }
+  }
+
+  function describe(g){ return g.mode ? g.kind + ", " + g.mode : g.kind; }
+  function choose(id){ picked = picked === id ? 0 : id; tick(); }
+
+  function addRow(s){
+    var tr = make("tr"), name = make("td", "sat"), b = make("button", "sky-name", s.name);
+    b.type = "button";
+    b.addEventListener("click", function(e){ e.stopPropagation(); choose(s.id); });
+    name.appendChild(b);
+    name.appendChild(make("span", "role", describe(s.sigs[0])));
+    tr.appendChild(name);
+    s.cTune = tr.appendChild(make("td", "r tune"));
+    s.cEl = tr.appendChild(make("td", "r el"));
+    s.cSet = tr.appendChild(make("td", "r"));
+    s.cHeard = tr.appendChild(make("td", "r sky-heard"));
+    s.heard = s.cHeard.appendChild(recording(s.sigs[0]));
+    tr.addEventListener("click", function(e){ if (!e.target.closest("a")) choose(s.id); });
+    tr.addEventListener("pointerenter", function(e){ if (e.pointerType === "mouse"){ peeked = s.id; tick(); } });
+    tr.addEventListener("pointerleave", function(){ if (peeked === s.id){ peeked = 0; tick(); } });
+    s.btn = b;
+    s.row = tr;
+  }
+
+  var size = 0, mid = 0, radius = 0, marks = [], trackLine = null, trackEnd = null, dots = null;
+  function frame(){
+    var w = Math.round(map.clientWidth);
+    if (!w || w === size) return;
+    size = w; mid = w / 2; radius = mid - 22;
+    map.setAttribute("viewBox", "0 0 " + w + " " + w);
+    map.textContent = "";
+    marks = [[mid - 5, mid - 5, mid + 5, mid + 5, 0]];
+    var base = draw("g", {}, map);
+    [0, 30, 60].forEach(function(el){
+      draw("circle", {cx: mid, cy: mid, r: radius * (90 - el) / 90, "class": el ? "ring" : "rim"}, base);
+      if (!el) return;
+      var y = mid + radius * (90 - el) / 90 - 4;
+      draw("text", {x: mid + 4, y: y, "class": "tick"}, base).textContent = el + "°";
+      marks.push([mid + 3, y - 9, mid + 24, y + 2, 0]);
+    });
+    draw("path", {d: "M" + mid + " " + (mid - radius) + "V" + (mid + radius) +
+                     "M" + (mid - radius) + " " + mid + "H" + (mid + radius), "class": "ring"}, base);
+    [["N", 0, -1], ["E", 1, 0], ["S", 0, 1], ["W", -1, 0]].forEach(function(c){
+      var x = mid + c[1] * (radius + 12), y = mid + c[2] * (radius + 12) + 4;
+      draw("text", {x: x, y: y, "class": "wind"}, base).textContent = c[0];
+      marks.push([x - 5, y - 10, x + 5, y + 2, 0]);
+    });
+    draw("rect", {x: mid - 3.5, y: mid - 3.5, width: 7, height: 7, "class": "campus",
+                  transform: "rotate(45 " + mid + " " + mid + ")"}, base);
+    trackLine = draw("polyline", {"class": "track"}, map);
+    trackEnd = draw("circle", {r: 3.5, "class": "track-end"}, map);
+    dots = draw("g", {}, map);
+    sats.forEach(function(s){ s.dot = null; });
+  }
+  function spot(k){
+    var r = radius * (90 - k.el) / 90, a = k.az * Math.PI / 180;
+    return [mid + r * Math.sin(a), mid - r * Math.cos(a)];
+  }
+  function points(s, from, to, count){
+    var out = [];
+    for (var i = 0; i <= count; i++){
+      var k = O.look(s.orb, SITE, from + (to - from) * i / count);
+      if (k && k.el >= 0) out.push(spot(k).map(function(v){ return v.toFixed(1); }).join(","));
+    }
+    return out;
+  }
+  function addDot(s){
+    var g = draw("g", {"class": "dot"});
+    s.tail = draw("polyline", {"class": "tail"}, g);
+    s.hit = draw("circle", {r: 14, "class": "hit"}, g);
+    s.mark = draw("circle", {r: 4.5, "class": "mark"}, g);
+    s.tag = draw("text", {"class": "tag"}, g);
+    s.tag.textContent = s.name.replace(/\s*\(.*\)$/, "") || s.name;
+    g.addEventListener("click", function(){ choose(s.id); });
+    g.addEventListener("pointerenter", function(e){ if (e.pointerType === "mouse"){ peeked = s.id; tick(); } });
+    g.addEventListener("pointerleave", function(){ if (peeked === s.id){ peeked = 0; tick(); } });
+    s.dot = g;
+    s.side = 0;
+  }
+
+  function hits(a, b){ return a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]; }
+  function label(up, focus){
+    var taken = marks.concat(up.map(function(s){
+      return [s.xy[0] - 6, s.xy[1] - 6, s.xy[0] + 6, s.xy[1] + 6, s.id];
+    }));
+    var queue = up.slice().sort(function(a, b){ return (b === focus) - (a === focus) || b.el - a.el; });
+    queue.forEach(function(s){
+      var w = s.tag.textContent.length * 6.1 + 2, x = s.xy[0], y = s.xy[1];
+      var sides = [[x + 9, y - 6], [x - 9 - w, y - 6], [x - w / 2, y - 21], [x - w / 2, y + 9]];
+      var order = [s.side, 0, 1, 2, 3], found = -1;
+      for (var i = 0; i < order.length && found < 0; i++){
+        var p = sides[order[i]], bx = [p[0], p[1], p[0] + w, p[1] + 12];
+        if (bx[0] < 1 || bx[2] > size - 1 || bx[1] < 1 || bx[3] > size - 1) continue;
+        if (!taken.some(function(t){ return t[4] !== s.id && hits(bx, t); })) found = order[i];
+      }
+      if (found < 0 && s === focus) found = x > mid ? 1 : 0;
+      s.tag.style.display = found < 0 ? "none" : "";
+      if (found < 0) return;
+      s.side = found;
+      var at = sides[found];
+      s.tag.setAttribute("x", Math.max(2, Math.min(size - w, at[0])).toFixed(1));
+      s.tag.setAttribute("y", (at[1] + 9.5).toFixed(1));
+      taken.push([at[0], at[1], at[0] + w, at[1] + 12, s.id]);
     });
   }
 
-  /* ---- panel ---- */
-  var elStatus = document.getElementById("passes-status"),
-      elNext = document.getElementById("passes-next"),
-      elNextSat = document.getElementById("pn-sat"),
-      elNextT = document.getElementById("pn-t"),
-      elWrap = document.getElementById("passes-tblwrap"),
-      elRows = document.getElementById("passes-rows"),
-      elFoot = document.getElementById("passes-foot");
-  if (!elStatus) return;
-
-  var site = siteECEF(STN.lat, STN.lon, STN.alt);
-  var dayFmt = new Intl.DateTimeFormat("en-GB", {timeZone: "Asia/Kolkata", weekday: "short"});
-  var hmsFmt = new Intl.DateTimeFormat("en-GB", {timeZone: "Asia/Kolkata",
-                 hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false});
-  function fmtIST(ms){ return (dayFmt.format(ms) + " " + hmsFmt.format(ms)).toUpperCase(); }
-  function compass(az){ return ["N","NE","E","SE","S","SW","W","NW"][Math.round(az / 45) % 8]; }
-  function two(n){ return n < 10 ? "0" + n : "" + n; }
-  function mmss(ms){ var s = Math.round(ms / 1000); return two(Math.floor(s / 60)) + ":" + two(s % 60); }
-  function hhmmss(ms){
-    var s = Math.max(0, Math.round(ms / 1000));
-    return two(Math.floor(s / 3600)) + ":" + two(Math.floor(s / 60) % 60) + ":" + two(s % 60);
+  function paint(up, focus, now){
+    frame();
+    if (!size) return;
+    up.forEach(function(s){
+      if (!s.dot) addDot(s);
+      if (s.dot.parentNode !== dots) dots.appendChild(s.dot);
+      s.xy = spot(s);
+      [s.hit, s.mark].forEach(function(c){
+        c.setAttribute("cx", s.xy[0].toFixed(1));
+        c.setAttribute("cy", s.xy[1].toFixed(1));
+      });
+      s.mark.setAttribute("r", s === focus ? 6 : 4.5);
+      s.dot.setAttribute("class", s === focus ? "dot on" : "dot");
+      s.tail.setAttribute("points", points(s, now - MINUTE, now, 4).join(" "));
+    });
+    label(up, focus);
+    if (focus){
+      if (dots.lastChild !== focus.dot) dots.appendChild(focus.dot);
+      var line = points(focus, now, focus.set - 500, 40), end = line.length ? line[line.length - 1].split(",") : null;
+      trackLine.setAttribute("points", line.join(" "));
+      if (end){ trackEnd.setAttribute("cx", end[0]); trackEnd.setAttribute("cy", end[1]); }
+    }
+    trackLine.style.display = trackEnd.style.display = focus ? "" : "none";
   }
 
-  function computeRows(cache){
-    var now = Date.now(), rows = [];
-    SATS.forEach(function(meta){
-      var tle = cache.d[meta.cat];
-      if (!tle) return;
-      var s = sgp4init(parseTLE(tle[0], tle[1]));
-      // start 25 min back so a pass already in progress keeps its true AOS
-      findPasses(s, site, now - 25 * 60000, HOURS).forEach(function(p){
-        if (p.los > now && p.maxEl >= MIN_EL) rows.push({m: meta, p: p});
+  function tuned(g, rate){ return mhz(O.received(g.hz, rate)); }
+
+  function detail(s, now){
+    pick.hidden = !s;
+    if (!s){ shown = 0; return; }
+    if (shown !== s.id){
+      shown = s.id;
+      pick.textContent = "";
+      var head = pick.appendChild(make("p", "sky-pick-name", s.also ? s.name + " / " + s.also : s.name));
+      if (s.land) head.appendChild(make("span", "", s.land));
+      s.pWhere = pick.appendChild(make("p", "sky-pick-where"));
+      var ul = pick.appendChild(make("ul", "sky-sigs"));
+      s.sigs.forEach(function(g){
+        var li = ul.appendChild(make("li"));
+        g.out = li.appendChild(make("b"));
+        li.appendChild(make("span", "", describe(g)));
+        g.link = li.appendChild(recording(g));
+      });
+    }
+    say(s.pWhere, Math.round(s.el) + "° up in the " + LONG[eighth(s.az)] + ", " +
+        Math.round(s.range).toLocaleString("en-IN") + " km away, sets in " + span(s.set - now));
+    s.sigs.forEach(function(g){
+      say(g.out, tuned(g, s.rate) + " MHz");
+      freshen(g.link, "Heard ", g, s.name, now);
+    });
+  }
+
+  function busy(){ return over || !!list.querySelector(":focus-visible"); }
+  function place(s){ return s.row ? s.row.rowIndex : 1e6; }
+
+  function tick(){
+    if (!feed || document.hidden || !visible) return;
+    var now = Date.now(), changed = false, up = [];
+    sats.forEach(function(s){
+      var k = O.look(s.orb, SITE, now), was = s.up;
+      s.up = !!k && k.el > 0;
+      if (s.up){
+        s.az = k.az; s.el = k.el; s.range = k.range;
+        s.rate = O.rangeRate(s.orb, SITE, now);
+        if (!was || now > s.set) s.set = O.sets(s.orb, SITE, now);
+        up.push(s);
+      } else if (was){
+        drop(s);
+        if (picked === s.id) picked = 0;
+        if (peeked === s.id) peeked = 0;
+      }
+      if (s.up !== was) changed = true;
+    });
+
+    say($("sky-clock"), clockFmt.format(now) + " IST");
+    say($("sky-count"), up.length + (up.length === 1 ? " satellite" : " satellites"));
+    if (!next || next.at <= now){
+      next = null;
+      var reach = SEARCH_MIN;
+      sats.forEach(function(s){
+        if (s.up) return;
+        var t = O.nextRise(s.orb, SITE, now, reach);
+        if (t){ next = {sat: s, at: t}; reach = (t - now) / MINUTE; }
+      });
+    }
+    say($("sky-next"), next ? next.sat.name : "None in the next " + SEARCH_MIN + " minutes");
+    say($("sky-next-t"), next ? "in " + span(next.at - now) : "");
+
+    if (changed || !sorted || (now - sorted >= 15000 && !busy())){
+      var still = sorted && busy();
+      sorted = now;
+      up.sort(function(a, b){ return still ? place(a) - place(b) : b.el - a.el; });
+      up.forEach(function(s, i){
+        if (!s.row) addRow(s);
+        if (rows.children[i] !== s.row) rows.insertBefore(s.row, rows.children[i] || null);
+        s.row.hidden = !showAll && i >= LIST_ROWS;
+      });
+      more.hidden = up.length <= LIST_ROWS;
+      say(more, showAll ? "Show the highest " + LIST_ROWS : "Show all " + up.length);
+      $("sky-empty").hidden = up.length > 0;
+      rows.parentNode.hidden = !up.length;
+    }
+
+    var focus = byId(peeked) || byId(picked);
+    if (!focus || !focus.up) focus = up.reduce(function(a, b){ return !a || b.el > a.el ? b : a; }, null);
+    up.forEach(function(s){
+      if (!s.row) return;
+      say(s.cTune, tuned(s.sigs[0], s.rate));
+      say(s.cEl, Math.round(s.el) + "° " + SHORT[eighth(s.az)]);
+      say(s.cSet, span(s.set - now));
+      freshen(s.heard, "", s.sigs[0], s.name, now);
+      s.row.className = s === focus ? "on" : "";
+      s.btn.setAttribute("aria-pressed", picked === s.id);
+    });
+    paint(up, focus, now);
+    detail(focus, now);
+    passRows(now);
+  }
+
+  function findPasses(){
+    var now = Date.now();
+    soon = [];
+    WATCH.forEach(function(id){
+      var s = byId(id);
+      if (!s) return;
+      O.passes(s.orb, SITE, now - 25 * MINUTE, PASS_HOURS, MINUTE).forEach(function(p){
+        if (p.los > now && p.maxEl >= PASS_MIN_EL) soon.push({sat: s, pass: p});
       });
     });
-    rows.sort(function(a, b){ return a.p.aos - b.p.aos; });
-    return rows.slice(0, MAX_ROWS);
+    soon.sort(function(a, b){ return a.pass.aos - b.pass.aos; });
+    $("next-passes").hidden = !soon.length;
+    passRows(now, true);
   }
-
-  function renderRows(rows){
-    elRows.textContent = "";
-    rows.forEach(function(r){
-      var tr = document.createElement("tr");
-      function td(cls, text){
-        var c = document.createElement("td");
-        if (cls) c.className = cls;
-        c.textContent = text;
-        tr.appendChild(c);
-        return c;
-      }
-      var sat = td("sat", r.m.name);
-      var role = document.createElement("span");
-      role.className = "role";
-      role.textContent = r.m.role;
-      sat.appendChild(role);
-      td("num", fmtIST(r.p.aos));
-      td("el num", Math.round(r.p.maxEl) + "°");
-      td("", compass(r.p.azA) + " → " + compass(r.p.azL));
-      td("num", mmss(r.p.los - r.p.aos));
-      elRows.appendChild(tr);
+  function passRows(now, force){
+    var stale = force;
+    while (soon.length && soon[0].pass.los <= now){ soon.shift(); stale = true; }
+    soon.slice(0, PASS_ROWS).forEach(function(r){
+      var live = r.pass.aos <= now;
+      if (r.live !== live){ r.live = live; stale = true; }
+    });
+    if (!stale) return;
+    var body = $("passes-rows");
+    body.textContent = "";
+    soon.slice(0, PASS_ROWS).forEach(function(r){
+      var tr = body.appendChild(make("tr", r.live ? "on" : "")), g = r.sat.sigs[0];
+      var sat = tr.appendChild(make("td", "sat", r.sat.name));
+      sat.appendChild(make("span", "role", (g.hz / 1e6).toFixed(3) + " MHz, " + describe(g)));
+      var path = SHORT[eighth(r.pass.azRise)] + " → " + SHORT[eighth(r.pass.azSet)], lasts = span(r.pass.los - r.pass.aos);
+      var t = tr.appendChild(make("td", "num", (dayFmt.format(r.pass.aos) + " " + clockFmt.format(r.pass.aos)).toUpperCase()));
+      t.appendChild(make("span", "role narrow", path + ", lasts " + lasts));
+      if (r.live) t.appendChild(make("span", "role now", "Up now"));
+      tr.appendChild(make("td", "el num", Math.round(r.pass.maxEl) + "°"));
+      tr.appendChild(make("td", "wide", path));
+      tr.appendChild(make("td", "num wide", lasts));
     });
   }
 
-  function showError(){
-    elStatus.className = "passes-status err";
-    elStatus.textContent = "TLE feed unavailable — live pass predictions need a network " +
-      "connection. Meanwhile, watch the sky through the open ";
-    var a = document.createElement("a");
-    a.href = "https://network.satnogs.org/";
-    a.target = "_blank"; a.rel = "noopener";
-    a.textContent = "SatNOGS network →";
-    elStatus.appendChild(a);
+  function credit(){
+    var foot = $("passes-foot"), made = feed.made * 1000, age = Date.now() - made;
+    foot.textContent = "Positions are worked out in your browser for 30.77°N 76.57°E, and all times are IST. " +
+      "Frequencies in the live list already include the Doppler shift at the campus. " +
+      (age > 3 * DAY ? "The orbit data is " + Math.round(age / DAY) + " days old, so treat the times as approximate. " : "") +
+      "Orbits and signal reports come from ";
+    foot.appendChild(link("https://db.satnogs.org/", "SatNOGS DB"));
+    foot.appendChild(document.createTextNode(" and "));
+    foot.appendChild(link("https://network.satnogs.org/", "SatNOGS Network"));
+    foot.appendChild(document.createTextNode(" under "));
+    foot.appendChild(link("https://creativecommons.org/licenses/by-sa/4.0/", "CC BY-SA 4.0"));
+    foot.appendChild(document.createTextNode(", updated " + dateFmt.format(made) + "."));
   }
 
-  function srcNote(cache){
-    var days = Math.floor((Date.now() - cache.t) / 86400000);
-    var age = days >= 2 ? " · elements " + days + " days old — times approximate" : "";
-    if (cache.src === "baked")
-      return "Offline — using the bundled element set" + age + ".";
-    return "Orbital elements: CelesTrak GP" + (cache.src === "cache" ? " (cached)" : "") + age + ".";
+  function idle(job){
+    if ("requestIdleCallback" in window) requestIdleCallback(job, {timeout: 2000});
+    else setTimeout(job, 1);
   }
-
-  function start(cache){
-    var rows = computeRows(cache);
-    if (!rows.length){ showError(); return; }
-    elStatus.hidden = true;
-    elWrap.hidden = false;
-    elNext.hidden = false;
-    elFoot.hidden = false;
-    elFoot.textContent = "Computed in your browser — SGP4 propagation over station " +
-      "30.77°N 76.57°E · passes reaching ≥" + MIN_EL + "° above the horizon · " +
-      "AOS/LOS = acquisition/loss of signal · times IST (UTC+5:30). " + srcNote(cache);
-    renderRows(rows);
-
-    var iv;
-    function tick(){
-      if (document.hidden) return;
-      var now = Date.now(), shifted = false;
-      while (rows.length && rows[0].p.los <= now){ rows.shift(); shifted = true; }
-      if (rows.length < 3){ rows = computeRows(cache); shifted = true; }
-      if (shifted){
-        renderRows(rows);
-        if (!rows.length){ elNext.hidden = true; clearInterval(iv); return; }
-      }
-      var nx = rows[0];
-      elNextSat.textContent = nx.m.name;
-      if (nx.p.aos <= now){
-        elNextT.textContent = reduce ? "IN PROGRESS · LOS " + fmtIST(nx.p.los) + " IST"
-                                     : "IN PROGRESS · LOS T–" + mmss(nx.p.los - now);
-        elNext.classList.add("live");
-      } else {
-        elNextT.textContent = reduce ? "AOS " + fmtIST(nx.p.aos) + " IST"
-                                     : "T–" + hhmmss(nx.p.aos - now);
-        elNext.classList.remove("live");
-      }
-    }
+  function show(d){
+    var fresh = unpack(d);
+    sats.forEach(drop);
+    sats = fresh;
+    feed = d;
+    next = null;
+    sorted = shown = peeked = 0;
+    status.hidden = true;
+    sky.hidden = false;
     tick();
-    iv = setInterval(tick, reduce ? 60000 : 1000);
-    document.addEventListener("visibilitychange", function(){ if (!document.hidden) tick(); });
-    addEventListener("pagehide", function(){ clearInterval(iv); });
+    credit();
+    idle(findPasses);
+  }
+  function fail(){
+    if (feed && usable(feed)){
+      credit();
+      idle(findPasses);
+      return;
+    }
+    feed = null;
+    sky.hidden = $("next-passes").hidden = true;
+    $("passes-foot").textContent = "";
+    status.hidden = false;
+    status.className = "passes-status err";
+    status.textContent = "The live sky could not be loaded. Please try again in a few minutes, or look at the ";
+    status.appendChild(link("https://network.satnogs.org/", "SatNOGS network"));
+    status.appendChild(document.createTextNode("."));
   }
 
-  getElements().then(function(cache){
-    // timeout is load-bearing: the starfield's rAF loop can keep the main
-    // thread busy enough that an idle callback without one never runs
-    if ("requestIdleCallback" in window) requestIdleCallback(function(){ start(cache); }, {timeout: 2000});
-    else setTimeout(function(){ start(cache); }, 1);
+  list.addEventListener("pointerenter", function(e){ over = e.pointerType === "mouse"; });
+  list.addEventListener("pointerleave", function(){ over = false; });
+  more.addEventListener("click", function(){ showAll = !showAll; sorted = 0; tick(); });
+  if ("IntersectionObserver" in window){
+    new IntersectionObserver(function(en){
+      visible = en[en.length - 1].isIntersecting;
+      if (visible) tick();
+    }, {rootMargin: "200px"}).observe(section);
+  }
+  document.addEventListener("visibilitychange", tick);
+  if ("ResizeObserver" in window) new ResizeObserver(tick).observe(map);
+  else addEventListener("resize", tick);
+
+  var beat = reduce ? 5000 : 1000;
+  function run(){
+    setTimeout(run, beat - Date.now() % beat);
+    tick();
+  }
+  idle(function(){
+    load().then(show).catch(fail);
+    setInterval(function(){ load().then(show).catch(fail); }, HOUR);
+    run();
   });
 })();

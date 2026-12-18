@@ -10,8 +10,6 @@ a light "ISRO-blue" theme; day-to-day planning notes from the Windows sessions l
       humanoidr6@gmail.com on first real submission) — until then contact/suggestion
       mail silently won't deliver. Consider moving off a personal Gmail to an
       official KCC address once the college assigns one.
-- [ ] **Refresh the bundled TLE set** in `assets/js/passes.js` (`BAKED`) every few weeks or
-      whenever editing — it is the offline fallback for the passes panel.
 - [ ] **DESIGN.md rewrite** — it still documents the retired dark single-file design; the
       testing recipe section remains valid.
 - [ ] Custom domain (e.g. a `cuchd.in` subdomain) — CNAME file + Pages settings.
@@ -71,11 +69,22 @@ a light "ISRO-blue" theme; day-to-day planning notes from the Windows sessions l
       data to go. Wired to FormSubmit.co's AJAX endpoint (`assets/js/forms.js`),
       staying on-page for the response instead of redirecting, plus a honeypot
       field against bot spam. Submissions email to humanoidr6@gmail.com.
+- [x] **Live satellites over Chandigarh University** (18 Dec 2026). I replaced the old passes panel.
+      The page now shows every listed satellite above the campus, updated each second. Each one has
+      the frequency to tune to, with the Doppler shift included. I list only signals that a SatNOGS
+      station heard in the last seven days. My orbit code matches python-sgp4 on 1,490 satellites
+      to 2 mm. Against Skyfield the angles agree to 0.005° and the Doppler to 1 Hz at 437 MHz.
 
 ## Notes for editors
 
 - **Encoding:** edit HTML strictly as UTF-8 (see `tasks/hand_off.md` — PowerShell
   `Set-Content` without `-Encoding UTF8` corrupted the file once).
-- **Passes panel:** satellites are configured in `SATS` at the top of `assets/js/passes.js`;
-  keep them LEO (period < 225 min). Cache-bust `?v=` on `passes.js`/`style.css` when editing.
+- **Live sky and passes:** `assets/js/orbit.js` holds the orbit maths, and `assets/js/passes.js` draws
+  the section. `WATCH` in `passes.js` lists the satellites in the next-passes table by catalogue
+  number. Keep them in low orbit (period under 225 min). Raise `?v=` on `orbit.js`, `passes.js` and
+  `style.css` after an edit.
+- **Satellite data:** the `Overhead feed` workflow runs `tasks/overhead_feed.py` every three hours. It
+  saves `overhead.json` on the `live-data` branch, and the page reads it from there. Keep that branch.
+- **If the section says it could not load:** GitHub switches off scheduled workflows after 60 days
+  without activity in the repo. Open Actions, choose `Overhead feed`, enable it and run it once.
 - Local dev: any static server from the repo root (currently `http://localhost:8080/`).
